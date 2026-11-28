@@ -24,6 +24,7 @@ CHATS = os.getenv("CHATS").split(",")
 
 
 DEFAULT_COMMANDS = (
+    ("avatar", "Мой аватар на сайте"),
     ("start", "Запустить бота"),
     ("new_chat", "Добавить бота в чат"),
     ("general_stats", "Статистика"),

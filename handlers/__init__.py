@@ -1,3 +1,4 @@
+from .avatar import router_avatar
 from .start import router_start
 from .echo import router_echo
 from .new_player import router_new_player
@@ -14,6 +15,7 @@ from .delete_player import router_delete_player
 
 
 routers = [
+    router_avatar,
     router_start, router_new_player,
     router_all_players, router_delete_player,
     router_add_game, router_all_games,

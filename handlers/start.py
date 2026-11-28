@@ -56,6 +56,9 @@ async def command_start_handler(event):
     if user_id in admins:
         buttons.extend(buttons_for_admins)
 
+    if message.chat.type == ChatType.PRIVATE:
+        buttons.append(("👤 Мой аватар", "avatar:menu"))
+
     markup = create_markup(buttons)
     msg = "⬇⬇⬇ БОТ ДЛЯ БУДАПЕШТСКИХ ФУТБИКОВ ⬇⬇⬇"
 

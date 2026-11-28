@@ -12,8 +12,10 @@ services:
       - postgres
     volumes:
       - ../football_bot:/telegram_bot
+      - /home/sayler/football_data/avatars:/avatars
     environment:
       - LOCAL_ENV=prod
+      - AVATAR_DIR=/avatars
 
   postgres:
     image: postgres
