@@ -98,7 +98,6 @@ def cancel_keyboard():
 
 
 async def authorized_player(user):
-    # Существующий поиск по username не меняем.
     if not user.username:
         return None
 
@@ -108,19 +107,27 @@ async def authorized_player(user):
         return None
 
     async with db_connection() as conn:
-        return await conn.fetchrow(
-            """
-            SELECT id, name, username, telegram_id
-            FROM players
-            WHERE id = $1
-              AND username = $2
-              AND telegram_id = $3
-              AND is_active = TRUE
-            """,
-            player_id,
-            user.username,
-            user.id,
-        )
+        try:
+            return await conn.fetchrow(
+                """
+                UPDATE players
+                SET telegram_id = $3
+                WHERE id = $1
+                  AND username = $2
+                  AND is_active = TRUE
+                  AND (
+                      telegram_id IS NULL
+                      OR telegram_id = $3
+                  )
+                RETURNING id, name, username, telegram_id
+                """,
+                player_id,
+                user.username,
+                user.id,
+            )
+        except Exception:
+            logger.exception("Avatar authorization failed")
+            return None
 
 
 async def show_avatar(message, user):
@@ -128,10 +135,8 @@ async def show_avatar(message, user):
 
     if not player:
         await message.answer(
-            "Для управления аватаром необходимо "
-            "подтвердить привязку Telegram-аккаунта.\n\n"
-            f"Твой Telegram ID: <code>{user.id}</code>\n\n"
-            "Передай его администратору."
+            "Не удалось найти или подтвердить твой профиль. "
+            "Обратись к администратору."
         )
         return
 
