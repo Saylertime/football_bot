@@ -1,3 +1,5 @@
+import asyncio
+
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery
@@ -33,6 +35,8 @@ router_message = Router()
 
 TZ = ZoneInfo("Europe/Budapest")
 CAPACITY = 18
+
+registration_locks: dict[int, asyncio.Lock] = {}
 
 # ПЛЮСЫ — только информация (НЕ влияют на места)
 # {game_id: {username: 0/1/2/3}}
@@ -288,100 +292,116 @@ async def toggle_player(event: CallbackQuery):
     action, game_id_str = event.data.split("__")
     game_id = int(game_id_str)
 
-    player_id = await find_player_id(username)
-    if not player_id:
-        player_id = await add_player(name, username)
 
-    no_tracks.get(game_id, set()).discard(username)
-    maybe_tracks.get(game_id, set()).discard(username)
+    pending_answers = []
+    promoted_players = []
 
-    # --- распарсим плюс ---
-    new_plus = 0
-    if action.startswith("yes_plus"):
-        if action == "yes_plus1":
-            new_plus = 1
-        elif action == "yes_plus2":
-            new_plus = 2
-        elif action == "yes_plus3":
-            new_plus = 3
-        action = "yes"
+    def queue_answer(*args, **kwargs):
+        pending_answers.append((args, kwargs))
 
-    # --- YES (с плюсом или без) ---
-    if action == "yes":
-        main_list = await find_players_in_game(game_id)
+    lock = registration_locks.setdefault(game_id, asyncio.Lock())
 
-        def plus_cnt(u: str) -> int:
-            return int(pluses.get(game_id, {}).get(u, 0) or 0)
+    async with lock:
+        player_id = await find_player_id(username)
+        if not player_id:
+            player_id = await add_player(name, username)
 
-        # кто уже в основе?
-        in_main = any(p.get("username") == username for p in main_list)
+        no_tracks.get(game_id, set()).discard(username)
+        maybe_tracks.get(game_id, set()).discard(username)
 
-        # занятые слоты сейчас
-        occupied = 0
-        for p in main_list:
-            u = p.get("username") or ""
-            occupied += 1 + plus_cnt(u)
+        # --- распарсим плюс ---
+        new_plus = 0
+        if action.startswith("yes_plus"):
+            if action == "yes_plus1":
+                new_plus = 1
+            elif action == "yes_plus2":
+                new_plus = 2
+            elif action == "yes_plus3":
+                new_plus = 3
+            action = "yes"
 
-        remaining = CAPACITY - occupied  # может быть <= 0
+        # --- YES (с плюсом или без) ---
+        if action == "yes":
+            main_list = await find_players_in_game(game_id)
 
-        old_plus = plus_cnt(username)
-        old_need = 1 + old_plus
-        new_need = 1 + new_plus  # важно: учитываем самого игрока!
+            def plus_cnt(u: str) -> int:
+                return int(pluses.get(game_id, {}).get(u, 0) or 0)
 
-        if in_main:
-            # если игрок уже в основе, нельзя "выкидывать" его в резерв при нажатии "Иду"
-            # Проверяем место на изменение плюса: освобождаем его старые слоты и проверяем новые
-            available_if_recalc = remaining + old_need
-            if new_need > available_if_recalc:
-                await event.answer(
-                    f"⚠️ Не хватает мест для +{new_plus}. Свободно: {available_if_recalc - 1} (без учёта тебя).",
-                    show_alert=True
-                )
-                # ничего не меняем
-            else:
-                pluses.setdefault(game_id, {})
-                pluses[game_id][username] = new_plus
-                await event.answer("✅", show_alert=False)
+            # кто уже в основе?
+            in_main = any(p.get("username") == username for p in main_list)
 
-        else:
-            # игрок не в основе: пытаемся добавить
-            if new_need > remaining:
-                # мест не хватает — в резерв
-                try:
-                    await add_player_to_reserve(game_id, player_id)
-                    await remove_player_from_game_main(game_id, player_id)
-                    await event.answer("⏳ Мест не хватает — добавил тебя в резерв. \n\n You are in RESERVE", show_alert=True)
-                    # плюс можно сохранить (чтобы отображался в резерве), либо сбросить — на твой вкус
+            # занятые слоты сейчас
+            occupied = 0
+            for p in main_list:
+                u = p.get("username") or ""
+                occupied += 1 + plus_cnt(u)
+
+            remaining = CAPACITY - occupied  # может быть <= 0
+
+            old_plus = plus_cnt(username)
+            old_need = 1 + old_plus
+            new_need = 1 + new_plus  # важно: учитываем самого игрока!
+
+            if in_main:
+                # если игрок уже в основе, нельзя "выкидывать" его в резерв при нажатии "Иду"
+                # Проверяем место на изменение плюса: освобождаем его старые слоты и проверяем новые
+                available_if_recalc = remaining + old_need
+                if new_need > available_if_recalc:
+                    queue_answer(
+                        f"⚠️ Не хватает мест для +{new_plus}. Свободно: {available_if_recalc - 1} (без учёта тебя).",
+                        show_alert=True
+                    )
+                    # ничего не меняем
+                else:
                     pluses.setdefault(game_id, {})
                     pluses[game_id][username] = new_plus
-                except Exception as e:
-                    print("RESERVE ERROR:", repr(e))
-                    await bot.send_message(chat_id=68086662, text=str(e))
-                    return
+                    queue_answer("✅", show_alert=False)
 
             else:
-                # влезает — в основу
-                await remove_player_from_reserve(game_id, player_id)
-                await add_player_to_game_main(game_id, player_id)
-                pluses.setdefault(game_id, {})
-                pluses[game_id][username] = new_plus
-                await event.answer("✅ Ты в основе!", show_alert=False)
+                # игрок не в основе: пытаемся добавить
+                if new_need > remaining:
+                    # мест не хватает — в резерв
+                    try:
+                        await add_player_to_reserve(game_id, player_id)
+                        await remove_player_from_game_main(game_id, player_id)
+                        queue_answer("⏳ Мест не хватает — добавил тебя в резерв. \n\n You are in RESERVE", show_alert=True)
+                        # плюс можно сохранить (чтобы отображался в резерве), либо сбросить — на твой вкус
+                        pluses.setdefault(game_id, {})
+                        pluses[game_id][username] = new_plus
+                    except Exception as e:
+                        print("RESERVE ERROR:", repr(e))
+                        await bot.send_message(chat_id=68086662, text=str(e))
+                        return
 
-    elif action == "no":
-        await remove_player_from_game_main(game_id, player_id)
-        await remove_player_from_reserve(game_id, player_id)
-        no_tracks.setdefault(game_id, set()).add(username)
-        pluses.get(game_id, {}).pop(username, None)
-        promoted = await auto_promote_from_reserve(game_id)
-        await notify_promoted(promoted)
+                else:
+                    # влезает — в основу
+                    await remove_player_from_reserve(game_id, player_id)
+                    await add_player_to_game_main(game_id, player_id)
+                    pluses.setdefault(game_id, {})
+                    pluses[game_id][username] = new_plus
+                    queue_answer("✅ Ты в основе!", show_alert=False)
 
-    elif action == "maybe":
-        await remove_player_from_game_main(game_id, player_id)
-        await remove_player_from_reserve(game_id, player_id)
-        maybe_tracks.setdefault(game_id, set()).add(username)
-        pluses.get(game_id, {}).pop(username, None)
-        promoted = await auto_promote_from_reserve(game_id)
-        await notify_promoted(promoted)
+        elif action == "no":
+            await remove_player_from_game_main(game_id, player_id)
+            await remove_player_from_reserve(game_id, player_id)
+            no_tracks.setdefault(game_id, set()).add(username)
+            pluses.get(game_id, {}).pop(username, None)
+            promoted = await auto_promote_from_reserve(game_id)
+            promoted_players.extend(promoted)
+
+        elif action == "maybe":
+            await remove_player_from_game_main(game_id, player_id)
+            await remove_player_from_reserve(game_id, player_id)
+            maybe_tracks.setdefault(game_id, set()).add(username)
+            pluses.get(game_id, {}).pop(username, None)
+            promoted = await auto_promote_from_reserve(game_id)
+            promoted_players.extend(promoted)
+
+
+    for args, kwargs in pending_answers:
+        await event.answer(*args, **kwargs)
+
+    await notify_promoted(promoted_players)
 
     # обновляем сообщение
     buttons = await get_buttons(game_id)
